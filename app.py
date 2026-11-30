@@ -157,8 +157,11 @@ with info_col:
 # 3. إعادة تدريب متوازنة عشوائية أو من ملف CSV
 st.subheader("3. Retraining on Random / Uploaded Data")
 retrain_model = st.selectbox("النموذج المراد إعادة تدريبه:", all_model_names, key="retrain_sel")
-uploaded_csv = st.file_uploader("رفع ملف CSV جديد لإعادة التدريب (نفس تنسيق mitbih_test.csv):", type=["csv"])
+uploaded_csv = st.file_uploader("رفع ملف CSV جديد لإعادة التدريب (نفس تنسيق mitbih_test.csv):", type=["csv"], key="retrain_csv_uploader")
 n_samples = st.slider("عدد العينات العشوائية (من البيانات الحالية إذا لم ترفع ملفاً):", 100, 3000, 600, step=100)
+
+if "retrained_info" not in st.session_state:
+    st.session_state.retrained_info = None
 
 if st.button("Retrain Model"):
     if uploaded_csv is not None:
@@ -175,7 +178,6 @@ if st.button("Retrain Model"):
 
     X_sub_sc = scaler.transform(X_sub)
     unique_classes = np.unique(y_sub)
-    retrained_ok = False
 
     if retrain_model in sk_models:
         if retrain_model == "XGBoost" and len(unique_classes) < num_classes:
@@ -183,11 +185,15 @@ if st.button("Retrain Model"):
         else:
             sk_models[retrain_model].fit(X_sub_sc, y_sub)
             joblib.dump(sk_models[retrain_model], f"{retrain_model}.joblib")
-            st.success(
-                f"تم تحديث {retrain_model} باستخدام {source_msg} على {len(y_sub)} عينة "
-                f"(الفئات الموجودة: {[label_name(c) for c in unique_classes]})."
-            )
-            retrained_ok = True
+            st.session_state.retrained_info = {
+                "model_name": retrain_model,
+                "X_sub": X_sub,
+                "y_sub": y_sub,
+                "message": (
+                    f"تم تحديث {retrain_model} باستخدام {source_msg} على {len(y_sub)} عينة "
+                    f"(الفئات الموجودة: {[label_name(c) for c in unique_classes]})."
+                ),
+            }
     else:
         net = dl_models[retrain_model]
         net.train()
@@ -207,31 +213,57 @@ if st.button("Retrain Model"):
                 opt.step()
         net.eval()
         torch.save(net.state_dict(), f"{retrain_model}.pt")
-        st.success(
-            f"تم تحديث {retrain_model} باستخدام {source_msg} على {len(y_sub)} عينة "
-            f"(الفئات الموجودة: {[label_name(c) for c in unique_classes]})."
+        st.session_state.retrained_info = {
+            "model_name": retrain_model,
+            "X_sub": X_sub,
+            "y_sub": y_sub,
+            "message": (
+                f"تم تحديث {retrain_model} باستخدام {source_msg} على {len(y_sub)} عينة "
+                f"(الفئات الموجودة: {[label_name(c) for c in unique_classes]})."
+            ),
+        }
+
+if st.session_state.retrained_info is not None:
+    info = st.session_state.retrained_info
+    st.success(info["message"])
+
+    X_eval_batch = info["X_sub"]
+    y_eval_batch = info["y_sub"]
+    active_retrained_model = info["model_name"]
+
+    st.markdown("**استعراض وتوقع أي عينة من الدفعة بعد إعادة التدريب (بدون إعادة تدريب):**")
+    batch_idx = st.slider(
+        "اختر رقم العينة في الدفعة:",
+        0,
+        len(X_eval_batch) - 1,
+        0,
+        key="retrain_batch_idx_slider",
+    )
+    b_beat = X_eval_batch[batch_idx]
+    b_true = int(y_eval_batch[batch_idx])
+    b_pred = predict_beat(active_retrained_model, b_beat, scaler, sk_models, dl_models)
+
+    b_plot_col, b_info_col = st.columns([2.2, 1])
+    with b_plot_col:
+        fig_b, ax_b = plt.subplots(figsize=(7.5, 3.0))
+        ax_b.plot(b_beat, linewidth=1.6)
+        ax_b.set_title(
+            f"Retrained ({active_retrained_model}) | Sample #{batch_idx} | True: {label_name(b_true)} | Pred: {label_name(b_pred)}",
+            fontsize=10,
         )
-        retrained_ok = True
+        ax_b.set_xlabel("Sample")
+        ax_b.set_ylabel("Amplitude")
+        ax_b.grid(True, linestyle="--", alpha=0.35)
+        plt.tight_layout()
+        st.pyplot(fig_b)
+        plt.close(fig_b)
 
-    if retrained_ok and len(X_sub_sc) > 0:
-        sample_x_sc = X_sub_sc[0:1]
-        sample_true = int(y_sub[0])
+    with b_info_col:
+        st.markdown("**الفئة الحقيقية (True Class)**")
+        st.info(label_name(b_true))
 
-        if retrain_model in sk_models:
-            sample_pred = int(sk_models[retrain_model].predict(sample_x_sc)[0])
+        st.markdown("**الفئة المتوقعة بعد التحديث (Pred after Retrain)**")
+        if b_pred == b_true:
+            st.success(label_name(b_pred))
         else:
-            net = dl_models[retrain_model]
-            net.eval()
-            t = torch.tensor(sample_x_sc, dtype=torch.float32).unsqueeze(1).to(device)
-            with torch.no_grad():
-                sample_pred = int(net(t).argmax(dim=1).item())
-
-        st.markdown("**اختبار سريع بعد إعادة التدريب (على عينة من الدفعة):**")
-        c1, c2 = st.columns(2)
-        with c1:
-            st.info(f"True: {label_name(sample_true)}")
-        with c2:
-            if sample_pred == sample_true:
-                st.success(f"Pred after Retrain: {label_name(sample_pred)}")
-            else:
-                st.warning(f"Pred after Retrain: {label_name(sample_pred)}")
+            st.warning(label_name(b_pred))
