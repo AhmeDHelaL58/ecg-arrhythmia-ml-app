@@ -1,0 +1,164 @@
+import json
+import joblib
+import numpy as np
+import pandas as pd
+import streamlit as st
+import matplotlib.pyplot as plt
+import torch
+import torch.nn as nn
+from torch.utils.data import TensorDataset, DataLoader
+
+st.set_page_config(page_title="ECG Arrhythmia Classifier", layout="wide")
+st.title("ECG Arrhythmia Classification (ML + Deep Learning)")
+
+CLASS_NAMES = {
+    0: "0: Normal (N)",
+    1: "1: Supraventricular Ectopic (S)",
+    2: "2: Ventricular Ectopic (V)",
+    3: "3: Fusion (F)",
+    4: "4: Unknown / Paced (Q)",
+}
+
+def label_name(c: int) -> str:
+    return CLASS_NAMES.get(int(c), f"Class {int(c)}")
+
+device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
+class CNN1D(nn.Module):
+    def __init__(self, out_dim):
+        super().__init__()
+        self.net = nn.Sequential(
+            nn.Conv1d(1, 32, kernel_size=5, padding=2),
+            nn.ReLU(),
+            nn.MaxPool1d(2),
+            nn.Conv1d(32, 64, kernel_size=5, padding=2),
+            nn.ReLU(),
+            nn.AdaptiveAvgPool1d(1),
+            nn.Flatten(),
+            nn.Linear(64, out_dim),
+        )
+
+    def forward(self, x):
+        return self.net(x)
+
+class BiLSTMNet(nn.Module):
+    def __init__(self, out_dim):
+        super().__init__()
+        self.lstm = nn.LSTM(input_size=1, hidden_size=64, batch_first=True, bidirectional=True)
+        self.fc = nn.Linear(128, out_dim)
+
+    def forward(self, x):
+        out, _ = self.lstm(x.permute(0, 2, 1))
+        return self.fc(out[:, -1, :])
+
+@st.cache_resource
+def load_assets():
+    scaler = joblib.load("scaler.joblib")
+    with open("meta.json", "r", encoding="utf-8") as f:
+        num_classes = json.load(f)["num_classes"]
+
+    sk_models = {
+        "XGBoost": joblib.load("XGBoost.joblib"),
+        "RandomForest": joblib.load("RandomForest.joblib"),
+        "KNN": joblib.load("KNN.joblib"),
+    }
+
+    cnn = CNN1D(num_classes).to(device)
+    cnn.load_state_dict(torch.load("CNN1D.pt", map_location=device))
+    cnn.eval()
+
+    bilstm = BiLSTMNet(num_classes).to(device)
+    bilstm.load_state_dict(torch.load("BiLSTM.pt", map_location=device))
+    bilstm.eval()
+
+    dl_models = {"CNN1D": cnn, "BiLSTM": bilstm}
+    return scaler, num_classes, sk_models, dl_models
+
+def predict_beat(model_name, beat_raw, scaler, sk_models, dl_models):
+    x_sc = scaler.transform(beat_raw.reshape(1, -1)).astype(np.float32)
+    if model_name in sk_models:
+        return int(sk_models[model_name].predict(x_sc)[0])
+    net = dl_models[model_name]
+    t = torch.tensor(x_sc, dtype=torch.float32).unsqueeze(1).to(device)
+    with torch.no_grad():
+        return int(net(t).argmax(dim=1).item())
+
+# 1. جدول مقارنة النماذج
+st.subheader("1. Models Benchmark")
+try:
+    st.dataframe(pd.read_csv("benchmark_results.csv"), use_container_width=True)
+except FileNotFoundError:
+    st.warning("شغّل train_models.py أولاً لتوليد benchmark_results.csv")
+
+# 2. التنبؤ الفوري على نبضة
+st.subheader("2. Live Beat Prediction")
+scaler, num_classes, sk_models, dl_models = load_assets()
+all_model_names = ["XGBoost", "RandomForest", "KNN", "CNN1D", "BiLSTM"]
+model_choice = st.selectbox("اختر النموذج:", all_model_names)
+
+df = pd.read_csv("mitbih_test.csv", header=None)
+X = df.iloc[:, :-1].values.astype(np.float32)
+y = df.iloc[:, -1].values.astype(np.int64)
+
+idx = st.slider("اختر رقم النبضة (Beat Index):", 0, len(X) - 1, 0)
+beat = X[idx]
+true_cls = int(y[idx])
+pred_cls = predict_beat(model_choice, beat, scaler, sk_models, dl_models)
+
+col1, col2 = st.columns([2, 1])
+with col1:
+    fig, ax = plt.subplots(figsize=(7, 3))
+    ax.plot(beat)
+    ax.set_title(f"Beat #{idx} | True: {label_name(true_cls)} | Pred: {label_name(pred_cls)}")
+    ax.set_xlabel("Sample")
+    ax.set_ylabel("Amplitude")
+    st.pyplot(fig)
+
+with col2:
+    st.metric("True Class", label_name(true_cls))
+    st.metric("Predicted Class", label_name(pred_cls))
+
+# 3. إعادة تدريب متوازنة عشوائية أو من ملف CSV
+st.subheader("3. Retraining on Random / Uploaded Data")
+retrain_model = st.selectbox("النموذج المراد إعادة تدريبه:", all_model_names, key="retrain_sel")
+uploaded_csv = st.file_uploader("رفع ملف CSV جديد (اختياري - نفس تنسيق mitbih_test.csv):", type=["csv"])
+n_samples = st.slider("عدد العينات العشوائية (من البيانات الحالية إذا لم ترفع ملفاً):", 100, 3000, 600, step=100)
+
+if st.button("Retrain Model"):
+    if uploaded_csv is not None:
+        sub_df = pd.read_csv(uploaded_csv, header=None)
+        X_sub = sub_df.iloc[:, :-1].values.astype(np.float32)
+        y_sub = sub_df.iloc[:, -1].values.astype(np.int64)
+    else:
+        rng = np.random.default_rng(42)
+        chosen_idx = rng.choice(len(X), size=min(n_samples, len(X)), replace=False)
+        X_sub = X[chosen_idx]
+        y_sub = y[chosen_idx]
+
+    X_sub_sc = scaler.transform(X_sub)
+    unique_classes = np.unique(y_sub)
+
+    if retrain_model in sk_models:
+        if retrain_model == "XGBoost" and len(unique_classes) < num_classes:
+            st.error("عينة إعادة التدريب لا تحتوي على كل الفئات؛ زد عدد العينات أو ارفع ملفاً يحتوي على فئات متنوعة لـ XGBoost.")
+        else:
+            sk_models[retrain_model].fit(X_sub_sc, y_sub)
+            joblib.dump(sk_models[retrain_model], f"{retrain_model}.joblib")
+            st.success(f"تم تحديث {retrain_model} على {len(y_sub)} عينة (الفئات الموجودة: {[label_name(c) for c in unique_classes]}).")
+    else:
+        net = dl_models[retrain_model]
+        net.train()
+        ds = TensorDataset(torch.tensor(X_sub_sc, dtype=torch.float32).unsqueeze(1), torch.tensor(y_sub, dtype=torch.long))
+        loader = DataLoader(ds, batch_size=128, shuffle=True)
+        opt = torch.optim.Adam(net.parameters(), lr=5e-4)
+        crit = nn.CrossEntropyLoss()
+        for _ in range(3):
+            for bx, by in loader:
+                bx, by = bx.to(device), by.to(device)
+                opt.zero_grad()
+                loss = crit(net(bx), by)
+                loss.backward()
+                opt.step()
+        net.eval()
+        torch.save(net.state_dict(), f"{retrain_model}.pt")
+        st.success(f"تم تحديث {retrain_model} على {len(y_sub)} عينة (الفئات الموجودة: {[label_name(c) for c in unique_classes]}).")
