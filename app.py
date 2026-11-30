@@ -101,51 +101,57 @@ except FileNotFoundError:
 st.subheader("2. Live Beat Prediction")
 scaler, num_classes, sk_models, dl_models = load_assets()
 all_model_names = ["XGBoost", "RandomForest", "KNN", "CNN1D", "BiLSTM"]
-model_choice = st.selectbox("اختر النموذج:", all_model_names)
+model_choice = st.selectbox("اختر النموذج:", all_model_names, key="pred_model_sel")
 
-uploaded_eval_csv = st.file_uploader(
-    "رفع ملف CSV للنبضات (اختياري - يُستخدم تلقائياً إذا لم يكن mitbih_test.csv موجوداً):",
-    type=["csv"],
-    key="eval_csv_uploader",
-)
-
-if uploaded_eval_csv is not None:
-    df = pd.read_csv(uploaded_eval_csv, header=None)
+is_synthetic = False
+try:
+    df = pd.read_csv("mitbih_test.csv", header=None)
     X = df.iloc[:, :-1].values.astype(np.float32)
     y = df.iloc[:, -1].values.astype(np.int64)
-else:
-    try:
-        df = pd.read_csv("mitbih_test.csv", header=None)
-        X = df.iloc[:, :-1].values.astype(np.float32)
-        y = df.iloc[:, -1].values.astype(np.int64)
-    except FileNotFoundError:
-        st.info("ملف mitbih_test.csv غير مرفوع على السحابة؛ ارفع ملف CSV (مثل sample_retrain.csv) أو استخدم عينة تجريبية مؤقتة للمعاينة.")
-        rng = np.random.default_rng(42)
-        X = rng.normal(0.2, 0.15, size=(50, 187)).astype(np.float32)
-        y = rng.integers(0, num_classes, size=50).astype(np.int64)
+except FileNotFoundError:
+    is_synthetic = True
+    st.info(
+        "ملف mitbih_test.csv غير مرفوع على السحابة؛ يتم عرض عينة تجريبية مؤقتة في التنبؤ الفوري. "
+        "يمكنك رفع ملف CSV في قسم إعادة التدريب (رقم 3) لاختبار وإعادة تدريب النماذج على بياناتك."
+    )
+    rng = np.random.default_rng(42)
+    X = rng.normal(0.2, 0.15, size=(50, 187)).astype(np.float32)
+    y = rng.integers(0, num_classes, size=50).astype(np.int64)
 
-idx = st.slider("اختر رقم النبضة (Beat Index):", 0, len(X) - 1, 0)
+idx = st.slider("اختر رقم النبضة (Beat Index):", 0, len(X) - 1, 0, key="beat_idx_slider")
 beat = X[idx]
 true_cls = int(y[idx])
 pred_cls = predict_beat(model_choice, beat, scaler, sk_models, dl_models)
 
-col1, col2 = st.columns([2, 1])
-with col1:
-    fig, ax = plt.subplots(figsize=(7, 3))
-    ax.plot(beat)
-    ax.set_title(f"Beat #{idx} | True: {label_name(true_cls)} | Pred: {label_name(pred_cls)}")
+plot_col, info_col = st.columns([2.2, 1])
+with plot_col:
+    fig, ax = plt.subplots(figsize=(7.5, 3.2))
+    ax.plot(beat, linewidth=1.6)
+    ax.set_title(f"Beat #{idx} | True: {label_name(true_cls)} | Pred: {label_name(pred_cls)}", fontsize=10)
     ax.set_xlabel("Sample")
     ax.set_ylabel("Amplitude")
+    ax.grid(True, linestyle="--", alpha=0.35)
+    plt.tight_layout()
     st.pyplot(fig)
+    plt.close(fig)
 
-with col2:
-    st.metric("True Class", label_name(true_cls))
-    st.metric("Predicted Class", label_name(pred_cls))
+with info_col:
+    st.markdown("**الفئة الحقيقية (True Class)**")
+    st.info(label_name(true_cls))
+
+    st.markdown("**الفئة المتوقعة (Predicted Class)**")
+    if pred_cls == true_cls:
+        st.success(label_name(pred_cls))
+    else:
+        st.warning(label_name(pred_cls))
+
+    if is_synthetic:
+        st.caption("ملاحظة: العينة الحالية تجريبية مولّدة عشوائياً على السحابة.")
 
 # 3. إعادة تدريب متوازنة عشوائية أو من ملف CSV
 st.subheader("3. Retraining on Random / Uploaded Data")
 retrain_model = st.selectbox("النموذج المراد إعادة تدريبه:", all_model_names, key="retrain_sel")
-uploaded_csv = st.file_uploader("رفع ملف CSV جديد (اختياري - نفس تنسيق mitbih_test.csv):", type=["csv"])
+uploaded_csv = st.file_uploader("رفع ملف CSV جديد لإعادة التدريب (نفس تنسيق mitbih_test.csv):", type=["csv"])
 n_samples = st.slider("عدد العينات العشوائية (من البيانات الحالية إذا لم ترفع ملفاً):", 100, 3000, 600, step=100)
 
 if st.button("Retrain Model"):
@@ -153,11 +159,13 @@ if st.button("Retrain Model"):
         sub_df = pd.read_csv(uploaded_csv, header=None)
         X_sub = sub_df.iloc[:, :-1].values.astype(np.float32)
         y_sub = sub_df.iloc[:, -1].values.astype(np.int64)
+        source_msg = f"الملف المرفوع ({uploaded_csv.name})"
     else:
         rng = np.random.default_rng(42)
         chosen_idx = rng.choice(len(X), size=min(n_samples, len(X)), replace=False)
         X_sub = X[chosen_idx]
         y_sub = y[chosen_idx]
+        source_msg = "البيانات الحالية"
 
     X_sub_sc = scaler.transform(X_sub)
     unique_classes = np.unique(y_sub)
@@ -168,7 +176,10 @@ if st.button("Retrain Model"):
         else:
             sk_models[retrain_model].fit(X_sub_sc, y_sub)
             joblib.dump(sk_models[retrain_model], f"{retrain_model}.joblib")
-            st.success(f"تم تحديث {retrain_model} على {len(y_sub)} عينة (الفئات الموجودة: {[label_name(c) for c in unique_classes]}).")
+            st.success(
+                f"تم تحديث {retrain_model} باستخدام {source_msg} على {len(y_sub)} عينة "
+                f"(الفئات الموجودة: {[label_name(c) for c in unique_classes]})."
+            )
     else:
         net = dl_models[retrain_model]
         net.train()
@@ -185,4 +196,7 @@ if st.button("Retrain Model"):
                 opt.step()
         net.eval()
         torch.save(net.state_dict(), f"{retrain_model}.pt")
-        st.success(f"تم تحديث {retrain_model} على {len(y_sub)} عينة (الفئات الموجودة: {[label_name(c) for c in unique_classes]}).")
+        st.success(
+            f"تم تحديث {retrain_model} باستخدام {source_msg} على {len(y_sub)} عينة "
+            f"(الفئات الموجودة: {[label_name(c) for c in unique_classes]})."
+        )
