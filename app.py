@@ -19,10 +19,13 @@ CLASS_NAMES = {
     4: "4: Unknown / Paced (Q)",
 }
 
+
 def label_name(c: int) -> str:
     return CLASS_NAMES.get(int(c), f"Class {int(c)}")
 
+
 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
 
 class CNN1D(nn.Module):
     def __init__(self, out_dim):
@@ -41,6 +44,7 @@ class CNN1D(nn.Module):
     def forward(self, x):
         return self.net(x)
 
+
 class BiLSTMNet(nn.Module):
     def __init__(self, out_dim):
         super().__init__()
@@ -50,6 +54,7 @@ class BiLSTMNet(nn.Module):
     def forward(self, x):
         out, _ = self.lstm(x.permute(0, 2, 1))
         return self.fc(out[:, -1, :])
+
 
 @st.cache_resource
 def load_assets():
@@ -74,6 +79,7 @@ def load_assets():
     dl_models = {"CNN1D": cnn, "BiLSTM": bilstm}
     return scaler, num_classes, sk_models, dl_models
 
+
 def predict_beat(model_name, beat_raw, scaler, sk_models, dl_models):
     x_sc = scaler.transform(beat_raw.reshape(1, -1)).astype(np.float32)
     if model_name in sk_models:
@@ -82,6 +88,7 @@ def predict_beat(model_name, beat_raw, scaler, sk_models, dl_models):
     t = torch.tensor(x_sc, dtype=torch.float32).unsqueeze(1).to(device)
     with torch.no_grad():
         return int(net(t).argmax(dim=1).item())
+
 
 # 1. جدول مقارنة النماذج
 st.subheader("1. Models Benchmark")
@@ -96,9 +103,26 @@ scaler, num_classes, sk_models, dl_models = load_assets()
 all_model_names = ["XGBoost", "RandomForest", "KNN", "CNN1D", "BiLSTM"]
 model_choice = st.selectbox("اختر النموذج:", all_model_names)
 
-df = pd.read_csv("mitbih_test.csv", header=None)
-X = df.iloc[:, :-1].values.astype(np.float32)
-y = df.iloc[:, -1].values.astype(np.int64)
+uploaded_eval_csv = st.file_uploader(
+    "رفع ملف CSV للنبضات (اختياري - يُستخدم تلقائياً إذا لم يكن mitbih_test.csv موجوداً):",
+    type=["csv"],
+    key="eval_csv_uploader",
+)
+
+if uploaded_eval_csv is not None:
+    df = pd.read_csv(uploaded_eval_csv, header=None)
+    X = df.iloc[:, :-1].values.astype(np.float32)
+    y = df.iloc[:, -1].values.astype(np.int64)
+else:
+    try:
+        df = pd.read_csv("mitbih_test.csv", header=None)
+        X = df.iloc[:, :-1].values.astype(np.float32)
+        y = df.iloc[:, -1].values.astype(np.int64)
+    except FileNotFoundError:
+        st.info("ملف mitbih_test.csv غير مرفوع على السحابة؛ ارفع ملف CSV (مثل sample_retrain.csv) أو استخدم عينة تجريبية مؤقتة للمعاينة.")
+        rng = np.random.default_rng(42)
+        X = rng.normal(0.2, 0.15, size=(50, 187)).astype(np.float32)
+        y = rng.integers(0, num_classes, size=50).astype(np.int64)
 
 idx = st.slider("اختر رقم النبضة (Beat Index):", 0, len(X) - 1, 0)
 beat = X[idx]
