@@ -175,6 +175,7 @@ if st.button("Retrain Model"):
 
     X_sub_sc = scaler.transform(X_sub)
     unique_classes = np.unique(y_sub)
+    retrained_ok = False
 
     if retrain_model in sk_models:
         if retrain_model == "XGBoost" and len(unique_classes) < num_classes:
@@ -186,10 +187,14 @@ if st.button("Retrain Model"):
                 f"تم تحديث {retrain_model} باستخدام {source_msg} على {len(y_sub)} عينة "
                 f"(الفئات الموجودة: {[label_name(c) for c in unique_classes]})."
             )
+            retrained_ok = True
     else:
         net = dl_models[retrain_model]
         net.train()
-        ds = TensorDataset(torch.tensor(X_sub_sc, dtype=torch.float32).unsqueeze(1), torch.tensor(y_sub, dtype=torch.long))
+        ds = TensorDataset(
+            torch.tensor(X_sub_sc, dtype=torch.float32).unsqueeze(1),
+            torch.tensor(y_sub, dtype=torch.long),
+        )
         loader = DataLoader(ds, batch_size=128, shuffle=True)
         opt = torch.optim.Adam(net.parameters(), lr=5e-4)
         crit = nn.CrossEntropyLoss()
@@ -206,3 +211,27 @@ if st.button("Retrain Model"):
             f"تم تحديث {retrain_model} باستخدام {source_msg} على {len(y_sub)} عينة "
             f"(الفئات الموجودة: {[label_name(c) for c in unique_classes]})."
         )
+        retrained_ok = True
+
+    if retrained_ok and len(X_sub_sc) > 0:
+        sample_x_sc = X_sub_sc[0:1]
+        sample_true = int(y_sub[0])
+
+        if retrain_model in sk_models:
+            sample_pred = int(sk_models[retrain_model].predict(sample_x_sc)[0])
+        else:
+            net = dl_models[retrain_model]
+            net.eval()
+            t = torch.tensor(sample_x_sc, dtype=torch.float32).unsqueeze(1).to(device)
+            with torch.no_grad():
+                sample_pred = int(net(t).argmax(dim=1).item())
+
+        st.markdown("**اختبار سريع بعد إعادة التدريب (على عينة من الدفعة):**")
+        c1, c2 = st.columns(2)
+        with c1:
+            st.info(f"True: {label_name(sample_true)}")
+        with c2:
+            if sample_pred == sample_true:
+                st.success(f"Pred after Retrain: {label_name(sample_pred)}")
+            else:
+                st.warning(f"Pred after Retrain: {label_name(sample_pred)}")
