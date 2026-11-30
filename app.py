@@ -109,14 +109,20 @@ try:
     X = df.iloc[:, :-1].values.astype(np.float32)
     y = df.iloc[:, -1].values.astype(np.int64)
 except FileNotFoundError:
-    is_synthetic = True
-    st.info(
-        "ملف mitbih_test.csv غير مرفوع على السحابة؛ يتم عرض عينة تجريبية مؤقتة في التنبؤ الفوري. "
-        "يمكنك رفع ملف CSV في قسم إعادة التدريب (رقم 3) لاختبار وإعادة تدريب النماذج على بياناتك."
-    )
-    rng = np.random.default_rng(42)
-    X = rng.normal(0.2, 0.15, size=(50, 187)).astype(np.float32)
-    y = rng.integers(0, num_classes, size=50).astype(np.int64)
+    try:
+        df = pd.read_csv("sample_retrain.csv", header=None)
+        X = df.iloc[:, :-1].values.astype(np.float32)
+        y = df.iloc[:, -1].values.astype(np.int64)
+        st.caption(f"يتم العرض من ملف العينة المرفوع على السحابة (sample_retrain.csv — {len(X)} نبضة).")
+    except FileNotFoundError:
+        is_synthetic = True
+        st.info(
+            "ملف mitbih_test.csv غير مرفوع على السحابة؛ يتم عرض عينة تجريبية مؤقتة في التنبؤ الفوري. "
+            "ارفع ملف sample_retrain.csv إلى المستودع لعرض نبضات حقيقية، أو ارفع ملف CSV في قسم إعادة التدريب (رقم 3)."
+        )
+        rng = np.random.default_rng(42)
+        X = rng.normal(0.2, 0.15, size=(50, 187)).astype(np.float32)
+        y = rng.integers(0, num_classes, size=50).astype(np.int64)
 
 idx = st.slider("اختر رقم النبضة (Beat Index):", 0, len(X) - 1, 0, key="beat_idx_slider")
 beat = X[idx]
